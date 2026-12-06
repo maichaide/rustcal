@@ -5,6 +5,43 @@ use crate::sync::caldav::SyncMode;
 use crate::sync::ical;
 use crate::ui::{color_to_hex, parse_hex_color};
 use eframe::egui::{self, Color32, RichText};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const UTC8_OFFSET_SECS: u64 = 8 * 3600;
+
+fn today_utc8_ymd() -> (i64, u32, u32) {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        .saturating_add(UTC8_OFFSET_SECS);
+    let days = (secs / 86_400) as i64;
+    civil_from_days(days)
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m as u32, d as u32)
+}
+
+fn default_ics_filename() -> String {
+    let (year, month, day) = today_utc8_ymd();
+    format!("rustcal_{:04}{:02}{:02}_bak.ics", year, month, day)
+}
+
+fn default_json_backup_filename() -> String {
+    let (year, month, day) = today_utc8_ymd();
+    format!("rustcal_{:04}{:02}{:02}_bak.json", year, month, day)
+}
 
 pub fn render_sync_and_settings(app: &mut RustCalApp, ui: &mut egui::Ui) {
     let fg_color = parse_hex_color(&app.theme.fg_color);
@@ -123,8 +160,9 @@ pub fn render_sync_and_settings(app: &mut RustCalApp, ui: &mut egui::Ui) {
             }
 
             if ui.button("📤 导出为 .ics (UTF-8 标准)").clicked() {
+                let filename = default_ics_filename();
                 if let Some(path) = rfd::FileDialog::new()
-                    .set_file_name("rustcal_export.ics")
+                    .set_file_name(&filename)
                     .save_file()
                 {
                     let content = ical::export_to_ics(&app.events, &app.todos);
@@ -143,8 +181,9 @@ pub fn render_sync_and_settings(app: &mut RustCalApp, ui: &mut egui::Ui) {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui.button("💾 导出完整 JSON 备份").clicked() {
+                let filename = default_json_backup_filename();
                 if let Some(path) = rfd::FileDialog::new()
-                    .set_file_name("rustcal_backup.json")
+                    .set_file_name(&filename)
                     .save_file()
                 {
                     match ical::export_to_json(&app.calendars, &app.events, &app.todos) {
@@ -182,7 +221,7 @@ pub fn render_sync_and_settings(app: &mut RustCalApp, ui: &mut egui::Ui) {
             .num_columns(2)
             .spacing([12.0, 8.0])
             .show(ui, |ui| {
-                ui.label(RichText::new("同步协议 / 生态:").color(fg_color));
+                ui.label(RichText::new("同步协议:").color(fg_color));
                 egui::ComboBox::from_id_salt("sync_provider_combo")
                     .selected_text(&app.sync_config.provider)
                     .show_ui(ui, |ui| {
@@ -324,3 +363,4 @@ pub fn render_sync_and_settings(app: &mut RustCalApp, ui: &mut egui::Ui) {
         }
     });
 }
+
