@@ -39,6 +39,7 @@ impl SyncEngine {
     }
 
     /// 1. 标准 CalDAV 自动发现：探测并获取用户的 Calendar Home 集合或具体日历 URL
+#[allow(dead_code)]
     pub fn discover_calendars(cfg: &SyncAccountConfig) -> Result<Vec<String>> {
         let base_url = cfg.server_url.trim().trim_end_matches('/');
         let agent = Self::build_agent();
@@ -163,12 +164,6 @@ impl SyncEngine {
         }
     }
 
-    pub fn sync_all(
-        cfg: &SyncAccountConfig, db: &mut Database, calendars: &[Calendar],
-        local_events: &[Event], local_todos: &[Todo],
-    ) -> Result<String> {
-        Self::sync_with_mode(cfg, db, calendars, local_events, local_todos, SyncMode::Merge)
-    }
 
     pub fn sync_with_mode(
         cfg: &SyncAccountConfig, db: &mut Database, calendars: &[Calendar],
@@ -511,7 +506,7 @@ fn fetch_resource_at_url(
     };
     Ok(Some((item, etag)))
 }
-fn delete_remote(cfg:&SyncAccountConfig,a:&ureq::Agent,r:&Remote)->Result<()> {let e=r.etag.as_ref().ok_or_else(||anyhow::anyhow!("服务器未返回 ETag，拒绝无条件删除资源 {}",r.href))?;let mut q=SyncEngine::apply_auth(a.request("DELETE",&r.href),cfg).set("If-Match",e); match q.call(){Ok(x) if (200..300).contains(&x.status())||x.status()==404=>Ok(()),Err(ureq::Error::Status(404,_))=>Ok(()),Err(ureq::Error::Status(c,x))=>bail!("DELETE {} HTTP {} {}",r.href,c,x.status_text()),Err(ureq::Error::Transport(e))=>Err(e.into()),Ok(x)=>bail!("DELETE {} HTTP {}",r.href,x.status())}}
+fn delete_remote(cfg:&SyncAccountConfig,a:&ureq::Agent,r:&Remote)->Result<()> {let e=r.etag.as_ref().ok_or_else(||anyhow::anyhow!("服务器未返回 ETag，拒绝无条件删除资源 {}",r.href))?;let q=SyncEngine::apply_auth(a.request("DELETE",&r.href),cfg).set("If-Match",e); match q.call(){Ok(x) if (200..300).contains(&x.status())||x.status()==404=>Ok(()),Err(ureq::Error::Status(404,_))=>Ok(()),Err(ureq::Error::Status(c,x))=>bail!("DELETE {} HTTP {} {}",r.href,c,x.status_text()),Err(ureq::Error::Transport(e))=>Err(e.into()),Ok(x)=>bail!("DELETE {} HTTP {}",r.href,x.status())}}
 #[derive(Debug, Default)]
 struct DavResponse {
     href: Option<String>,
