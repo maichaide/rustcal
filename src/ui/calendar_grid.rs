@@ -15,6 +15,7 @@ pub fn render_calendar_workspace(app: &mut RustCalApp, ui: &mut egui::Ui) {
         }
         if ui.button("今天 (T)").clicked() {
             app.selected_date = Local::now().date_naive();
+            app.selected_year_month = None;
         }
         if ui.button("下一周期 ▶").clicked() {
             app.shift_selected_date(1);
@@ -40,10 +41,23 @@ pub fn render_calendar_workspace(app: &mut RustCalApp, ui: &mut egui::Ui) {
                 app.open_new_event_modal(app.selected_date);
             }
             ui.separator();
-            ui.selectable_value(&mut app.sub_view, CalendarSubView::Year, "年视图");
-            ui.selectable_value(&mut app.sub_view, CalendarSubView::Day, "日视图");
-            ui.selectable_value(&mut app.sub_view, CalendarSubView::Week, "周视图");
-            ui.selectable_value(&mut app.sub_view, CalendarSubView::Month, "月视图");
+            if ui.selectable_label(app.sub_view == CalendarSubView::Year, "年视图").clicked() {
+                app.sub_view = CalendarSubView::Year;
+                app.selected_year_month = None;
+            }
+            if ui.selectable_label(app.sub_view == CalendarSubView::Day, "日视图").clicked() {
+                app.sub_view = CalendarSubView::Day;
+                app.selected_year_month = None;
+            }
+            if ui.selectable_label(app.sub_view == CalendarSubView::Week, "周视图").clicked() {
+                app.sub_view = CalendarSubView::Week;
+                app.selected_year_month = None;
+            }
+            if ui.selectable_label(app.sub_view == CalendarSubView::Month, "月视图").clicked() {
+                app.sub_view = CalendarSubView::Month;
+                app.selected_year_month = None;
+                app.selected_date = Local::now().date_naive();
+            }
         });
     });
 
@@ -370,7 +384,7 @@ fn render_year_view(app: &mut RustCalApp, ui: &mut egui::Ui) {
     let fg_color = parse_hex_color(&app.theme.fg_color);
     ui.heading(RichText::new(format!("{} 年月份导航", year)).color(fg_color));
     ui.label(
-        RichText::new("点击月份可切换至对应月视图，右侧同步展示全年按月日程汇总。")
+        RichText::new("点击月份，在右侧查看该月全部日程；搜索框内容会同步过滤日程。")
             .size(12.0)
             .color(Color32::GRAY),
     );
@@ -408,7 +422,7 @@ fn render_year_view(app: &mut RustCalApp, ui: &mut egui::Ui) {
                         .clicked()
                     {
                         app.selected_date = first;
-                        app.sub_view = CalendarSubView::Month;
+                        app.selected_year_month = Some(m);
                     }
                     let count_text = if month_ev_count > 0 {
                         RichText::new(format!("共 {} 项日程", month_ev_count))
@@ -429,12 +443,17 @@ fn render_year_view(app: &mut RustCalApp, ui: &mut egui::Ui) {
         });
 }
 
-/// 年视图右侧专属面板：按 1~12 月顺序展示全年的每一项日程安排
+/// 年视图右侧专属面板：默认展示全年；点击月份后只展示该月日程。
 fn render_year_all_events_panel(app: &mut RustCalApp, ui: &mut egui::Ui) {
     let year = app.selected_date.year();
     let fg_color = parse_hex_color(&app.theme.fg_color);
+    let selected_month = app.selected_year_month;
 
-    ui.heading(RichText::new(format!("📆 {} 年全年日程明细（按月汇总）", year)).color(fg_color));
+    let panel_title = match selected_month {
+        Some(m) => format!("📆 {} 年 {:02} 月日程明细", year, m),
+        None => format!("📆 {} 年全年日程明细（按月汇总）", year),
+    };
+    ui.heading(RichText::new(panel_title).color(fg_color));
     ui.separator();
 
     let mut edit_target: Option<Event> = None;
@@ -447,7 +466,8 @@ fn render_year_all_events_panel(app: &mut RustCalApp, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             let mut total_year_events = 0usize;
 
-            for m in 1..=12 {
+            let months: Vec<u32> = selected_month.map(|m| vec![m]).unwrap_or_else(|| (1..=12).collect());
+            for m in months {
                 let days = days_in_month(year, m);
                 let mut month_entries: Vec<(NaiveDate, Event)> = Vec::new();
                 for d in 1..=days {

@@ -10,8 +10,10 @@ use app::RustCalApp;
 use eframe::egui;
 
 fn main() -> Result<(), eframe::Error> {
+    let icon = load_app_icon();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(icon)
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([960.0, 640.0])
             .with_title("RustCal - Modern Calcurse GUI"),
@@ -70,4 +72,18 @@ fn setup_fonts(ctx: &egui::Context) -> bool {
         }
     }
     false
+}
+
+
+/// 从 assets/rustcal_ico.png 加载跨平台窗口图标。
+fn load_app_icon() -> egui::IconData {
+    let decoded = image::load_from_memory(include_bytes!("../assets/rustcal_ico.png"))
+        .expect("无法读取 assets/rustcal_ico.png")
+        .into_rgba8();
+    let (width, height) = decoded.dimensions();
+    egui::IconData {
+        rgba: decoded.into_raw(),
+        width,
+        height,
+    }
 }

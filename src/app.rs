@@ -68,6 +68,8 @@ pub struct RustCalApp {
     pub active_tab: MainTab,
     pub sub_view: CalendarSubView,
     pub selected_date: NaiveDate,
+    /// 年视图中当前选中的月份；None 表示显示全年日程。
+    pub selected_year_month: Option<u32>,
 
     pub search_query: String,
     pub focus_search: bool,
@@ -110,6 +112,7 @@ impl RustCalApp {
             active_tab: MainTab::Calendar,
             sub_view: CalendarSubView::Month,
             selected_date: Local::now().date_naive(),
+            selected_year_month: None,
             search_query: String::new(),
             focus_search: false,
             todo_sort: TodoSortBy::Priority,
@@ -537,6 +540,9 @@ impl RustCalApp {
             CalendarSubView::Year => 365,
         };
         self.selected_date += Duration::days(dir * days);
+        if self.sub_view == CalendarSubView::Year {
+            self.selected_year_month = None;
+        }
     }
 
     pub fn open_new_event_modal(&mut self, date: NaiveDate) {

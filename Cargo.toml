@@ -1,8 +1,10 @@
 [package]
 name = "rust_cal"
-version = "0.3.0"
+version = "0.3.1"
+authors = ["发动机"]
 edition = "2021"
 description = "A modern cross-platform GUI replacement for calcurse built with Rust and egui."
+keywords = ["calendar","schedule","rustcal"]
 
 [dependencies]
 eframe = "0.29.1"
