@@ -181,6 +181,8 @@ fn render_month_grid(app: &mut RustCalApp, ui: &mut egui::Ui) {
 
     ui.separator();
 
+    // 保存每个日期单元格的位置，稍后在单元格上方绘制跨天连续色条。
+    let mut month_cell_rects: Vec<egui::Rect> = Vec::with_capacity(42);
     egui::Grid::new("month_grid_cells")
         .num_columns(7)
         .spacing([spacing_x, spacing_y])
@@ -265,20 +267,10 @@ fn render_month_grid(app: &mut RustCalApp, ui: &mut egui::Ui) {
 
                             ui.add_space(1.0);
 
-                            // 仅以对应紧急程度色条标识日程
-                            for ev in day_events.iter().take(4) {
-                                let bar_color = parse_hex_color(ev.urgency.bar_hex());
-                                let bar_width = (content_w - 4.0).max(12.0);
-                                let (bar_rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(bar_width, 3.5),
-                                    egui::Sense::click(),
-                                );
-                                ui.painter().rect_filled(bar_rect, 1.5_f32, bar_color);
-                                ui.add_space(1.5);
-                            }
                         });
                     });
 
+                    month_cell_rects.push(cell_resp.response.rect);
                     if cell_resp.response.interact(egui::Sense::click()).clicked() {
                         app.selected_date = cell_date;
                     }
@@ -286,6 +278,43 @@ fn render_month_grid(app: &mut RustCalApp, ui: &mut egui::Ui) {
                 ui.end_row();
             }
         });
+
+    // 每周单独分配色条泳道：跨天日程在相邻日期格之间绘制成连续横条。
+    let all_events = app.events.clone();
+    let max_span = all_events.iter().map(|e| (e.end_time.date() - e.start_time.date()).num_days().max(0)).max().unwrap_or(0);
+    let painter = ui.painter().clone();
+    for week in 0..6 {
+        let week_start = grid_start + Duration::days((week * 7) as i64);
+        let week_end = week_start + Duration::days(6);
+        let mut segments: Vec<(NaiveDate, NaiveDate, EventUrgency, String)> = Vec::new();
+        for ev in &all_events {
+            if !app.is_calendar_visible(&ev.calendar_id) { continue; }
+            let first = week_start - Duration::days(max_span.min(366));
+            for offset in 0..=(week_end - first).num_days() {
+                let occurrence = first + Duration::days(offset);
+                if !ev.is_occurrence_start(occurrence) { continue; }
+                let occurrence_end = occurrence + Duration::days((ev.end_time.date() - ev.start_time.date()).num_days().max(0));
+                if occurrence_end < week_start || occurrence > week_end { continue; }
+                segments.push((occurrence.max(week_start), occurrence_end.min(week_end), ev.urgency, ev.summary.clone()));
+            }
+        }
+        segments.sort_by_key(|(start, end, _, _)| (*start, *end));
+        let mut lane_ends: Vec<NaiveDate> = Vec::new();
+        for (start, end, urgency, _summary) in segments {
+            let lane = lane_ends.iter().position(|last| *last < start).unwrap_or_else(|| {
+                lane_ends.push(start.pred_opt().unwrap_or(start)); lane_ends.len() - 1
+            });
+            lane_ends[lane] = end;
+            if lane >= 4 { continue; }
+            let start_col = (start - week_start).num_days() as usize;
+            let end_col = (end - week_start).num_days() as usize;
+            let left = month_cell_rects[week * 7 + start_col].left() + 3.0;
+            let right = month_cell_rects[week * 7 + end_col].right() - 3.0;
+            let y = month_cell_rects[week * 7].top() + 35.0 + lane as f32 * 4.2;
+            let rect = egui::Rect::from_min_max(egui::pos2(left, y), egui::pos2(right, y + 3.2));
+            painter.rect_filled(rect, 1.0, parse_hex_color(urgency.bar_hex()));
+        }
+    }
 }
 
 fn render_week_view(app: &mut RustCalApp, ui: &mut egui::Ui) {
@@ -628,7 +657,7 @@ fn render_selected_day_inspector(app: &mut RustCalApp, ui: &mut egui::Ui) {
     }
 
     let mut edit_target: Option<Event> = None;
-    let mut delete_id: Option<String> = None;
+    let mut delete_action: Option<(String, u8)> = None;
     let mut skip_once_ev: Option<Event> = None;
 
     egui::ScrollArea::vertical()
@@ -660,13 +689,12 @@ fn render_selected_day_inspector(app: &mut RustCalApp, ui: &mut egui::Ui) {
                     });
 
                     let time_desc = if ev.is_all_day {
-                        "全天事件".to_string()
+                        if ev.start_time.date() == ev.end_time.date() { "全天事件".to_string() }
+                        else { format!("{} 至 {}（全天）", ev.start_time.date(), ev.end_time.date()) }
+                    } else if ev.start_time.date() == ev.end_time.date() {
+                        format!("{} ~ {}", ev.start_time.format("%H:%M"), ev.end_time.format("%H:%M"))
                     } else {
-                        format!(
-                            "{} ~ {}",
-                            ev.start_time.format("%H:%M"),
-                            ev.end_time.format("%H:%M")
-                        )
+                        format!("{} ~ {}", ev.start_time.format("%Y-%m-%d %H:%M"), ev.end_time.format("%Y-%m-%d %H:%M"))
                     };
                     ui.label(RichText::new(format!("🕒 {}", time_desc)).color(fg_color));
 
@@ -691,8 +719,19 @@ fn render_selected_day_inspector(app: &mut RustCalApp, ui: &mut egui::Ui) {
                                 skip_once_ev = Some(ev.clone());
                             }
                         }
-                        if ui.small_button("🗑 删除").clicked() {
-                            delete_id = Some(ev.id.clone());
+                        if ev.recurrence != crate::models::Recurrence::None {
+                            if ui.small_button("🗑 仅删除本次").on_hover_text("只跳过当前日期的实例").clicked() {
+                                delete_action = Some((ev.id.clone(), 0));
+                            }
+                            if ui.small_button("⏭ 删除本次及以后").on_hover_text("保留此前实例，截断后续重复").clicked() {
+                                delete_action = Some((ev.id.clone(), 1));
+                            }
+                            if ui.small_button("✖ 删除整个系列").clicked() {
+                                delete_action = Some((ev.id.clone(), 2));
+                            }
+                        } else if ui.small_button("🗑 删除整个日程").clicked() {
+                            // 普通跨天日程始终作为一个整体删除，不能只删除其中一天。
+                            delete_action = Some((ev.id.clone(), 2));
                         }
                     });
                 });
@@ -706,8 +745,8 @@ fn render_selected_day_inspector(app: &mut RustCalApp, ui: &mut egui::Ui) {
         ev.exception_dates.push(app.selected_date);
         app.save_event(ev);
     }
-    if let Some(id) = delete_id {
-        app.remove_event(&id);
+    if let Some((id, mode)) = delete_action {
+        app.delete_event_occurrence(&id, app.selected_date, mode);
     }
 }
 

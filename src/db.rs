@@ -107,9 +107,12 @@ impl Database {
             ",
         )?;
 
+        // 仅增量增加字段，不重建 events 表，因此旧数据库及原有日程数据保持不变。
         let _ = self.conn.execute(
-            "ALTER TABLE events ADD COLUMN urgency TEXT NOT NULL DEFAULT 'NORMAL_NOT_URGENT'",
-            [],
+            "ALTER TABLE events ADD COLUMN urgency TEXT NOT NULL DEFAULT 'NORMAL_NOT_URGENT'", [],
+        );
+        let _ = self.conn.execute(
+            "ALTER TABLE events ADD COLUMN recurrence_until TEXT", [],
         );
 
         Ok(())
@@ -150,6 +153,7 @@ impl Database {
                 is_all_day: false,
                 recurrence: Recurrence::None,
                 exception_dates: vec![],
+                recurrence_until: None,
                 reminder_minutes: Some(15),
                 urgency: EventUrgency::ImportantUrgent,
             })?;
@@ -164,6 +168,7 @@ impl Database {
                 is_all_day: false,
                 recurrence: Recurrence::None,
                 exception_dates: vec![],
+                recurrence_until: None,
                 reminder_minutes: Some(30),
                 urgency: EventUrgency::ImportantNotUrgent,
             })?;
@@ -258,7 +263,7 @@ impl Database {
     pub fn list_events(&self) -> Result<Vec<Event>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, calendar_id, summary, description, start_time, end_time,
-                    is_all_day, recurrence, exception_dates, reminder_minutes, urgency
+                    is_all_day, recurrence, exception_dates, reminder_minutes, urgency, recurrence_until
              FROM events ORDER BY start_time ASC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -267,6 +272,8 @@ impl Database {
             let rec_str: String = row.get(7)?;
             let exc_str: String = row.get(8)?;
             let urg_str: String = row.get::<_, Option<String>>(10)?.unwrap_or_default();
+            let until_str: Option<String> = row.get(11)?;
+            let recurrence_until = until_str.and_then(|v| NaiveDate::parse_from_str(&v, "%Y-%m-%d").ok());
 
             let start_time = NaiveDateTime::parse_from_str(&start_str, "%Y-%m-%d %H:%M:%S")
                 .unwrap_or_else(|_| chrono::Local::now().naive_local());
@@ -289,6 +296,7 @@ impl Database {
                 is_all_day: row.get::<_, i64>(6)? != 0,
                 recurrence: Recurrence::from_str(&rec_str),
                 exception_dates,
+                recurrence_until,
                 reminder_minutes: row.get(9)?,
                 urgency: EventUrgency::from_str(&urg_str),
             })
@@ -310,8 +318,8 @@ impl Database {
 
         self.conn.execute(
             "INSERT INTO events (id, calendar_id, summary, description, start_time, end_time,
-                                 is_all_day, recurrence, exception_dates, reminder_minutes, urgency)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                                 is_all_day, recurrence, exception_dates, reminder_minutes, urgency, recurrence_until)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(id) DO UPDATE SET
                calendar_id=excluded.calendar_id,
                summary=excluded.summary,
@@ -322,7 +330,8 @@ impl Database {
                recurrence=excluded.recurrence,
                exception_dates=excluded.exception_dates,
                reminder_minutes=excluded.reminder_minutes,
-               urgency=excluded.urgency",
+               urgency=excluded.urgency,
+               recurrence_until=excluded.recurrence_until",
             params![
                 ev.id,
                 ev.calendar_id,
@@ -335,6 +344,7 @@ impl Database {
                 exc_str,
                 ev.reminder_minutes,
                 ev.urgency.as_str(),
+                ev.recurrence_until.map(|d| d.format("%Y-%m-%d").to_string()),
             ],
         )?;
         self.conn.execute("DELETE FROM caldav_tombstones WHERE item_key = ?1", params![format!("E:{}", ev.id)])?;
@@ -388,8 +398,8 @@ impl Database {
         if !events.is_empty() {
             let mut stmt = tx.prepare(
                 "INSERT INTO events (id, calendar_id, summary, description, start_time, end_time,
-                                     is_all_day, recurrence, exception_dates, reminder_minutes, urgency)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                                     is_all_day, recurrence, exception_dates, reminder_minutes, urgency, recurrence_until)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT(id) DO UPDATE SET
                    calendar_id=excluded.calendar_id,
                    summary=excluded.summary,
@@ -400,7 +410,8 @@ impl Database {
                    recurrence=excluded.recurrence,
                    exception_dates=excluded.exception_dates,
                    reminder_minutes=excluded.reminder_minutes,
-                   urgency=excluded.urgency",
+                   urgency=excluded.urgency,
+                   recurrence_until=excluded.recurrence_until",
             )?;
             for ev in events {
                 let exc_str = ev
@@ -422,6 +433,7 @@ impl Database {
                     exc_str,
                     ev.reminder_minutes,
                     ev.urgency.as_str(),
+                    ev.recurrence_until.map(|d| d.format("%Y-%m-%d").to_string()),
                 ])?;
                 tx.execute("DELETE FROM caldav_tombstones WHERE item_key=?1", params![format!("E:{}", ev.id)])?;
                 done += 1;
@@ -464,6 +476,15 @@ impl Database {
 
         tx.commit()?;
         on_progress(total, total);
+        Ok(())
+    }
+
+    /// 将重复系列截断到指定日期（包含该日期）。
+    pub fn truncate_event_series(&self, id: &str, until: NaiveDate) -> Result<()> {
+        self.conn.execute(
+            "UPDATE events SET recurrence_until=?1 WHERE id=?2",
+            params![until.format("%Y-%m-%d").to_string(), id],
+        )?;
         Ok(())
     }
 

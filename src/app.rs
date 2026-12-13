@@ -4,7 +4,7 @@ use crate::sync::caldav::{SyncAccountConfig, SyncEngine, SyncMode};
 use crate::sync::ical;
 use crate::ui::{
     calendar_grid,
-    editors::{self, CalendarDraft, EventDraft, TodoDraft},
+    editors::{self, CalendarDraft, EventDraft, EventEditScope, TodoDraft},
     parse_hex_color, settings, todo_panel,
 };
 use chrono::{Duration, Local, NaiveDate};
@@ -550,7 +550,8 @@ impl RustCalApp {
     }
 
     pub fn open_edit_event_modal(&mut self, ev: Event) {
-        self.event_draft = Some(EventDraft::from_event(&ev));
+        let occurrence = ev.occurrence_start_on(self.selected_date).unwrap_or(self.selected_date);
+        self.event_draft = Some(EventDraft::from_event(&ev, occurrence));
     }
 
     pub fn open_new_todo_modal(&mut self) {
@@ -562,8 +563,70 @@ impl RustCalApp {
     }
 
     pub fn save_event(&mut self, ev: Event) {
+        self.save_event_with_scope(ev, EventEditScope::WholeSeries, self.selected_date);
+    }
+
+    /// 根据用户选择的范围修改重复系列；跨天日程作为一个完整实例处理。
+    pub fn save_event_with_scope(&mut self, mut edited: Event, scope: EventEditScope, occurrence: NaiveDate) {
         if self.is_syncing() { self.status_message = "同步进行中，请稍后再修改日程".into(); return; }
-        let _ = self.db.upsert_event(&ev);
+        let original = edited.id.clone();
+        let existing = self.events.iter().find(|e| e.id == original).cloned();
+        if let Some(mut base) = existing.filter(|e| e.recurrence != crate::models::Recurrence::None) {
+            match scope {
+                EventEditScope::WholeSeries => {
+                    // 保持原系列 ID，确保本地关联与既有同步 UID 不变。
+                    let _ = self.db.upsert_event(&edited);
+                }
+                EventEditScope::ThisOccurrence => {
+                    if !base.exception_dates.contains(&occurrence) { base.exception_dates.push(occurrence); }
+                    let _ = self.db.upsert_event(&base);
+                    edited.id = uuid::Uuid::new_v4().to_string();
+                    edited.recurrence = crate::models::Recurrence::None;
+                    edited.exception_dates.clear();
+                    edited.recurrence_until = None;
+                    let _ = self.db.upsert_event(&edited);
+                }
+                EventEditScope::ThisAndFuture => {
+                    if let Some(previous) = occurrence.pred_opt() {
+                        let _ = self.db.truncate_event_series(&base.id, previous);
+                    } else {
+                        let _ = self.db.delete_event(&base.id);
+                    }
+                    // 后续部分建立为新系列，避免覆盖已发生的历史实例。
+                    edited.id = uuid::Uuid::new_v4().to_string();
+                    edited.exception_dates.retain(|d| *d >= occurrence);
+                    let _ = self.db.upsert_event(&edited);
+                }
+            }
+        } else {
+            let _ = self.db.upsert_event(&edited);
+        }
+        self.status_message = "日程已保存".into();
+        self.reload_all();
+    }
+
+    /// 删除重复日程的指定实例或从指定实例开始的后续部分。
+    pub fn delete_event_occurrence(&mut self, id: &str, occurrence: NaiveDate, mode: u8) {
+        if self.is_syncing() { self.status_message = "同步进行中，请稍后再删除日程".into(); return; }
+        if let Some(mut ev) = self.events.iter().find(|e| e.id == id).cloned() {
+            let occurrence = ev.occurrence_start_on(occurrence).unwrap_or(occurrence);
+            if ev.recurrence == crate::models::Recurrence::None {
+                let _ = self.db.delete_event(id);
+            } else {
+                match mode {
+                    0 => {
+                        if !ev.exception_dates.contains(&occurrence) { ev.exception_dates.push(occurrence); }
+                        let _ = self.db.upsert_event(&ev);
+                    }
+                    1 => {
+                        if let Some(previous) = occurrence.pred_opt() {
+                            let _ = self.db.truncate_event_series(id, previous);
+                        } else { let _ = self.db.delete_event(id); }
+                    }
+                    _ => { let _ = self.db.delete_event(id); }
+                }
+            }
+        }
         self.reload_all();
     }
 

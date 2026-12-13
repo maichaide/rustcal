@@ -4,12 +4,18 @@ use chrono::{NaiveDate, NaiveTime};
 use eframe::egui::{self, Color32, RichText};
 use uuid::Uuid;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventEditScope { WholeSeries, ThisOccurrence, ThisAndFuture }
+
 pub struct EventDraft {
     pub id: Option<String>,
     pub calendar_id: String,
     pub summary: String,
     pub description: String,
-    pub date_str: String,
+    pub start_date_str: String,
+    pub end_date_str: String,
+    pub series_start_date_str: String,
+    pub series_end_date_str: String,
     pub start_time_str: String,
     pub end_time_str: String,
     pub is_all_day: bool,
@@ -17,6 +23,10 @@ pub struct EventDraft {
     pub exception_dates: Vec<NaiveDate>,
     pub reminder_str: String,
     pub urgency: EventUrgency,
+    /// 编辑重复日程时选择应用范围。
+    pub edit_scope: EventEditScope,
+    pub occurrence_date: NaiveDate,
+    pub recurrence_until: Option<NaiveDate>,
 }
 
 impl EventDraft {
@@ -26,7 +36,10 @@ impl EventDraft {
             calendar_id: default_cal_id,
             summary: String::new(),
             description: String::new(),
-            date_str: date.format("%Y-%m-%d").to_string(),
+            start_date_str: date.format("%Y-%m-%d").to_string(),
+            end_date_str: date.format("%Y-%m-%d").to_string(),
+            series_start_date_str: date.format("%Y-%m-%d").to_string(),
+            series_end_date_str: date.format("%Y-%m-%d").to_string(),
             start_time_str: "09:00".to_string(),
             end_time_str: "10:00".to_string(),
             is_all_day: false,
@@ -34,16 +47,22 @@ impl EventDraft {
             exception_dates: vec![],
             reminder_str: "15".to_string(),
             urgency: EventUrgency::NormalNotUrgent,
+            edit_scope: EventEditScope::WholeSeries,
+            occurrence_date: date,
+            recurrence_until: None,
         }
     }
 
-    pub fn from_event(ev: &Event) -> Self {
+    pub fn from_event(ev: &Event, occurrence_date: NaiveDate) -> Self {
         Self {
             id: Some(ev.id.clone()),
             calendar_id: ev.calendar_id.clone(),
             summary: ev.summary.clone(),
             description: ev.description.clone(),
-            date_str: ev.start_time.date().format("%Y-%m-%d").to_string(),
+            start_date_str: ev.start_time.date().format("%Y-%m-%d").to_string(),
+            end_date_str: ev.end_time.date().format("%Y-%m-%d").to_string(),
+            series_start_date_str: ev.start_time.date().format("%Y-%m-%d").to_string(),
+            series_end_date_str: ev.end_time.date().format("%Y-%m-%d").to_string(),
             start_time_str: ev.start_time.format("%H:%M").to_string(),
             end_time_str: ev.end_time.format("%H:%M").to_string(),
             is_all_day: ev.is_all_day,
@@ -51,6 +70,9 @@ impl EventDraft {
             exception_dates: ev.exception_dates.clone(),
             reminder_str: ev.reminder_minutes.map(|m| m.to_string()).unwrap_or_default(),
             urgency: ev.urgency,
+            edit_scope: EventEditScope::WholeSeries,
+            occurrence_date,
+            recurrence_until: ev.recurrence_until,
         }
     }
 }
@@ -145,9 +167,16 @@ pub fn render_modals(app: &mut RustCalApp, ctx: &egui::Context) {
     // 1. 日程编辑器弹窗
     let mut close_event = false;
     let mut save_ev: Option<Event> = None;
+    let mut save_scope = EventEditScope::WholeSeries;
+    let mut save_occurrence = chrono::Local::now().date_naive();
+    let mut validation_message: Option<String> = None;
+    let mut focus_end_date = false;
     let calendars = app.calendars.clone();
 
     if let Some(draft) = &mut app.event_draft {
+        save_scope = draft.edit_scope;
+        save_occurrence = draft.occurrence_date;
+        let mut end_date_response: Option<egui::Response> = None;
         egui::Window::new(if draft.id.is_some() {
             "✏ 编辑日程 (Appointment)"
         } else {
@@ -190,8 +219,12 @@ pub fn render_modals(app: &mut RustCalApp, ctx: &egui::Context) {
                     ui.text_edit_singleline(&mut draft.summary);
                     ui.end_row();
 
-                    ui.label("日期 (YYYY-MM-DD):");
-                    ui.text_edit_singleline(&mut draft.date_str);
+                    ui.label("开始日期 (YYYY-MM-DD):");
+                    ui.text_edit_singleline(&mut draft.start_date_str);
+                    ui.end_row();
+
+                    ui.label("结束日期 (YYYY-MM-DD):");
+                    end_date_response = Some(ui.text_edit_singleline(&mut draft.end_date_str));
                     ui.end_row();
 
                     ui.label("全天事件:");
@@ -205,6 +238,36 @@ pub fn render_modals(app: &mut RustCalApp, ctx: &egui::Context) {
 
                         ui.label("结束时间 (HH:MM):");
                         ui.text_edit_singleline(&mut draft.end_time_str);
+                        ui.end_row();
+                    }
+
+                    if draft.id.is_some() && draft.recurrence != Recurrence::None {
+                        ui.label("编辑范围:");
+                        let previous_scope = draft.edit_scope;
+                        egui::ComboBox::from_id_salt("ev_edit_scope")
+                            .selected_text(match draft.edit_scope {
+                                EventEditScope::WholeSeries => "整个重复系列",
+                                EventEditScope::ThisOccurrence => "仅本次",
+                                EventEditScope::ThisAndFuture => "本次及以后",
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut draft.edit_scope, EventEditScope::WholeSeries, "整个重复系列");
+                                ui.selectable_value(&mut draft.edit_scope, EventEditScope::ThisOccurrence, "仅本次");
+                                ui.selectable_value(&mut draft.edit_scope, EventEditScope::ThisAndFuture, "本次及以后");
+                            });
+                        if draft.edit_scope != previous_scope {
+                            if draft.edit_scope == EventEditScope::WholeSeries {
+                                draft.start_date_str = draft.series_start_date_str.clone();
+                                draft.end_date_str = draft.series_end_date_str.clone();
+                            } else {
+                                let delta = draft.occurrence_date.signed_duration_since(
+                                    NaiveDate::parse_from_str(&draft.series_start_date_str, "%Y-%m-%d").unwrap_or(draft.occurrence_date)
+                                );
+                                draft.start_date_str = draft.occurrence_date.format("%Y-%m-%d").to_string();
+                                let base_end = NaiveDate::parse_from_str(&draft.series_end_date_str, "%Y-%m-%d").unwrap_or(draft.occurrence_date);
+                                draft.end_date_str = (base_end + delta).format("%Y-%m-%d").to_string();
+                            }
+                        }
                         ui.end_row();
                     }
 
@@ -236,13 +299,30 @@ pub fn render_modals(app: &mut RustCalApp, ctx: &egui::Context) {
             ui.separator();
             ui.horizontal(|ui| {
                 if ui.button("💾 保存").clicked() {
-                    let date = NaiveDate::parse_from_str(draft.date_str.trim(), "%Y-%m-%d")
-                        .unwrap_or_else(|_| chrono::Local::now().date_naive());
-                    let st = NaiveTime::parse_from_str(draft.start_time_str.trim(), "%H:%M")
-                        .unwrap_or_else(|_| NaiveTime::from_hms_opt(9, 0, 0).unwrap());
-                    let et = NaiveTime::parse_from_str(draft.end_time_str.trim(), "%H:%M")
-                        .unwrap_or_else(|_| NaiveTime::from_hms_opt(10, 0, 0).unwrap());
-
+                    let start_date = match NaiveDate::parse_from_str(draft.start_date_str.trim(), "%Y-%m-%d") {
+                        Ok(d) => d,
+                        Err(_) => { validation_message = Some("开始日期格式错误，请使用 YYYY-MM-DD".into()); return; }
+                    };
+                    let end_date = match NaiveDate::parse_from_str(draft.end_date_str.trim(), "%Y-%m-%d") {
+                        Ok(d) => d,
+                        Err(_) => { validation_message = Some("结束日期格式错误，请使用 YYYY-MM-DD".into()); focus_end_date = true; return; }
+                    };
+                    if end_date < start_date {
+                        validation_message = Some("结束日期不能早于开始日期，请检查结束日期".into());
+                        focus_end_date = true;
+                        return;
+                    }
+                    let st = match NaiveTime::parse_from_str(draft.start_time_str.trim(), "%H:%M") {
+                        Ok(t) => t, Err(_) => { validation_message = Some("开始时间格式错误，请使用 HH:MM".into()); return; }
+                    };
+                    let et = match NaiveTime::parse_from_str(draft.end_time_str.trim(), "%H:%M") {
+                        Ok(t) => t, Err(_) => { validation_message = Some("结束时间格式错误，请使用 HH:MM".into()); return; }
+                    };
+                    if end_date.and_time(et) < start_date.and_time(st) {
+                        validation_message = Some("结束日期和时间不能早于开始日期和时间".into());
+                        focus_end_date = true;
+                        return;
+                    }
                     save_ev = Some(Event {
                         id: draft.id.clone().unwrap_or_else(|| Uuid::new_v4().to_string()),
                         calendar_id: draft.calendar_id.clone(),
@@ -252,11 +332,12 @@ pub fn render_modals(app: &mut RustCalApp, ctx: &egui::Context) {
                             draft.summary.trim().to_string()
                         },
                         description: draft.description.clone(),
-                        start_time: date.and_time(st),
-                        end_time: date.and_time(et),
+                        start_time: start_date.and_time(st),
+                        end_time: end_date.and_time(et),
                         is_all_day: draft.is_all_day,
                         recurrence: draft.recurrence,
                         exception_dates: draft.exception_dates.clone(),
+                        recurrence_until: draft.recurrence_until,
                         reminder_minutes: draft.reminder_str.trim().parse::<i64>().ok(),
                         urgency: draft.urgency,
                     });
@@ -267,9 +348,13 @@ pub fn render_modals(app: &mut RustCalApp, ctx: &egui::Context) {
                 }
             });
         });
+        if focus_end_date {
+            if let Some(response) = end_date_response { response.request_focus(); }
+        }
     }
+    if let Some(message) = validation_message { app.status_message = message; }
     if let Some(ev) = save_ev {
-        app.save_event(ev);
+        app.save_event_with_scope(ev, save_scope, save_occurrence);
     }
     if close_event {
         app.event_draft = None;
