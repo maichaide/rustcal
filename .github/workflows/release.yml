@@ -372,6 +372,7 @@ jobs:
           path: dist
           merge-multiple: true
 
+
       - name: Create GitHub Release and upload assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -379,7 +380,11 @@ jobs:
         run: |
           set -eux
 
+          echo "Repository: maichaide/rustcal"
+          echo "Release tag: $RELEASE_TAG"
+
           gh release create "$RELEASE_TAG" dist/* \
+            --repo maichaide/rustcal \
             --title "RustCal ${RELEASE_TAG}" \
             --generate-notes
 
