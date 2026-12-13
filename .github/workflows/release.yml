@@ -1,0 +1,253 @@
+name: RustCal Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rustcal-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release tag
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a version tag
+        run: |
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            echo "This workflow must be run against a Git tag, not a branch." >&2
+            exit 1
+          fi
+          case "$GITHUB_REF_NAME" in
+            v*) ;;
+            *) echo "Tag must start with v (for example v0.3.5)." >&2; exit 1 ;;
+          esac
+
+  windows:
+    needs: validate
+    name: Windows x86_64
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Test and build
+        shell: pwsh
+        run: |
+          cargo test --locked --target x86_64-pc-windows-msvc
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+
+      - name: Stage executable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "target/x86_64-pc-windows-msvc/release/rust_cal.exe" "dist/rustcal_${env:GITHUB_REF_NAME}-x86_64-windows.exe"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  debian:
+    needs: validate
+    name: Debian 12 ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: debian:12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            deb_arch: amd64
+            output_suffix: x86_64-linux
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            deb_arch: arm64
+            output_suffix: arm64-linux
+    steps:
+      - name: Install Debian build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl build-essential pkg-config file dpkg-dev \
+            libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev \
+            libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Test and build
+        run: |
+          cargo test --locked --target "${{ matrix.target }}"
+          cargo build --locked --release --target "${{ matrix.target }}"
+
+      - name: Stage executable and Debian package
+        env:
+          DEB_ARCH: ${{ matrix.deb_arch }}
+          OUTPUT_SUFFIX: ${{ matrix.output_suffix }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -eux
+          mkdir -p dist
+          install -m 0755 "target/${{ matrix.target }}/release/rust_cal" \
+            "dist/rustcal_${RELEASE_TAG}-${OUTPUT_SUFFIX}"
+
+          PKG_ROOT="$PWD/pkg-root"
+          install -D -m 0755 "target/${{ matrix.target }}/release/rust_cal" \
+            "$PKG_ROOT/usr/bin/rustcal"
+          install -D -m 0644 assets/rustcal_ico.png \
+            "$PKG_ROOT/usr/share/icons/hicolor/256x256/apps/rustcal.png"
+
+          mkdir -p "$PKG_ROOT/usr/share/applications" "$PKG_ROOT/DEBIAN"
+          cat > "$PKG_ROOT/usr/share/applications/rustcal.desktop" <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=RustCal
+          Comment=Calendar and task manager
+          Exec=rustcal
+          Icon=rustcal
+          Terminal=false
+          Categories=Office;Calendar;
+          DESKTOP
+
+          VERSION="${RELEASE_TAG#v}"
+          cat > "$PKG_ROOT/DEBIAN/control" <<CONTROL
+          Package: rustcal
+          Version: ${VERSION}
+          Section: office
+          Priority: optional
+          Architecture: ${DEB_ARCH}
+          Maintainer: RustCal Project
+          Depends: libc6, libgcc-s1, libasound2, libx11-6, libxrandr2, libxi6, libxcursor1, libxinerama1, libxkbcommon0, libwayland-client0, libgl1
+          Description: RustCal desktop calendar and task manager
+           A cross-platform calendar and task management application.
+          CONTROL
+
+          dpkg-deb --root-owner-group --build "$PKG_ROOT" \
+            "dist/rustcal_${RELEASE_TAG}_${DEB_ARCH}.deb"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: debian-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    needs: validate
+    name: macOS ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+            output_suffix: macos-arm64
+          - arch: x86_64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+            output_suffix: macos-x86_64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Test and build
+        run: |
+          cargo test --locked --target "${{ matrix.target }}"
+          cargo build --locked --release --target "${{ matrix.target }}"
+
+      - name: Package macOS app bundle
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          OUTPUT_SUFFIX: ${{ matrix.output_suffix }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -eux
+          APP="dist/RustCal.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          install -m 0755 "target/${TARGET}/release/rust_cal" "$APP/Contents/MacOS/RustCal"
+          install -m 0644 assets/rustcal_ico.png "$APP/Contents/Resources/rustcal.png"
+
+          VERSION="${RELEASE_TAG#v}"
+          cat > "$APP/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>RustCal</string>
+            <key>CFBundleDisplayName</key><string>RustCal</string>
+            <key>CFBundleIdentifier</key><string>org.rustcal.app</string>
+            <key>CFBundleExecutable</key><string>RustCal</string>
+            <key>CFBundleVersion</key><string>${VERSION}</string>
+            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          PLIST
+
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent "$APP" \
+            "dist/rustcal_${RELEASE_TAG}-${OUTPUT_SUFFIX}.zip"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs:
+      - validate
+      - windows
+      - debian
+      - macos
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub Release and upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -eux
+          gh release create "$RELEASE_TAG" dist/* \
+            --title "RustCal ${RELEASE_TAG}" \
+            --generate-notes
