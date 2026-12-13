@@ -329,7 +329,6 @@ jobs:
           if-no-files-found: error
 
 
-
   release:
     needs:
       - validate
@@ -348,6 +347,8 @@ jobs:
         run: |
           apt-get update
           apt-get install -y git curl ca-certificates
+
+          mkdir -p /usr/share/keyrings
 
           curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
             -o /usr/share/keyrings/githubcli-archive-keyring.gpg
@@ -372,6 +373,11 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Verify release files
+        run: |
+          set -eux
+          ls -lh dist/
+          test -n "$(find dist -maxdepth 1 -type f -print -quit)"
 
       - name: Create GitHub Release and upload assets
         env:
@@ -379,9 +385,6 @@ jobs:
           RELEASE_TAG: ${{ needs.validate.outputs.release_tag }}
         run: |
           set -eux
-
-          echo "Repository: maichaide/rustcal"
-          echo "Release tag: $RELEASE_TAG"
 
           gh release create "$RELEASE_TAG" dist/* \
             --repo maichaide/rustcal \
