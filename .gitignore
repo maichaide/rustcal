@@ -2,6 +2,8 @@
 *.db
 *.db-shm
 *.db-wal
+*.core
+core
 .DS_Store
 Thumbs.db
 

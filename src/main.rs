@@ -60,7 +60,7 @@ fn setup_fonts(ctx: &egui::Context) -> bool {
         if let Ok(data) = std::fs::read(path) {
             fonts
                 .font_data
-                .insert("cjk_primary".to_owned(), egui::FontData::from_owned(data));
+                .insert("cjk_primary".to_owned(), egui::FontData::from_owned(data).into());
             if let Some(vec) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
                 vec.insert(0, "cjk_primary".to_owned());
             }

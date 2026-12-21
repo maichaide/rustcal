@@ -208,9 +208,9 @@ fn render_month_grid(app: &mut RustCalApp, ui: &mut egui::Ui) {
                     };
 
                     let inner_pad = 3.0;
-                    let frame = egui::Frame::none()
+                    let frame = egui::Frame::NONE
                         .fill(custom_cell_bg)
-                        .rounding(4.0_f32)
+                        .corner_radius(egui::CornerRadius::same(4))
                         .inner_margin(inner_pad)
                         .stroke(border_stroke);
 
@@ -640,9 +640,9 @@ fn render_selected_day_inspector(app: &mut RustCalApp, ui: &mut egui::Ui) {
     }
 
     if !conflicts.is_empty() {
-        egui::Frame::none()
+        egui::Frame::NONE
             .fill(Color32::from_rgb(185, 28, 28))
-            .rounding(4.0_f32)
+            .corner_radius(egui::CornerRadius::same(4))
             .inner_margin(6.0_f32)
             .show(ui, |ui| {
                 ui.label(RichText::new("⚠ 检测到时间冲突：").strong().color(Color32::WHITE));

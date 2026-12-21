@@ -656,7 +656,7 @@ impl RustCalApp {
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         // 1. 若有输入框持有焦点、输入法正在组合拼音、或有弹窗打开，直接跳过单键快捷键
-        if ctx.wants_keyboard_input()
+        if ctx.egui_wants_keyboard_input()
             || self.event_draft.is_some()
             || self.todo_draft.is_some()
             || self.calendar_draft.is_some()
@@ -697,17 +697,23 @@ impl RustCalApp {
 }
 
 impl eframe::App for RustCalApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    /// 后台逻辑与 UI 分离，符合 eframe/egui 0.38 的 App 接口。
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_sync_result();
         if self.is_syncing() {
             ctx.request_repaint_after(StdDuration::from_millis(180));
         }
-        self.apply_theme_visuals(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // 0.34+ 的 eframe 将根 UI 作为参数传入；所有面板在该 Ui 内构建。
+        let ctx = ui.ctx().clone();
+        self.apply_theme_visuals(&ctx);
 
         let fg_color = parse_hex_color(&self.theme.fg_color);
 
         // 顶部全局导航与搜索栏
-        egui::TopBottomPanel::top("top_nav").show(ctx, |ui| {
+        egui::Panel::top("top_nav").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading(RichText::new("🦀 RustCal").strong().color(fg_color));
                 ui.separator();
@@ -742,9 +748,9 @@ impl eframe::App for RustCalApp {
         });
 
         // 左侧边栏：多日历分类管理 & 待办速览
-        egui::SidePanel::left("left_sidebar")
-            .default_width(230.0)
-            .show(ctx, |ui| {
+        egui::Panel::left("left_sidebar")
+            .default_size(230.0)
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.heading(RichText::new("🗂 我的日历").color(fg_color));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -813,7 +819,7 @@ impl eframe::App for RustCalApp {
             });
 
         // 底部状态栏
-        egui::TopBottomPanel::bottom("bottom_status").show(ctx, |ui| {
+        egui::Panel::bottom("bottom_status").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&self.status_message).size(12.0).color(fg_color));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -831,16 +837,16 @@ impl eframe::App for RustCalApp {
         });
 
         // 中央主工作区
-        egui::CentralPanel::default().show(ctx, |ui| match self.active_tab {
+        egui::CentralPanel::default().show(ui, |ui| match self.active_tab {
             MainTab::Calendar => calendar_grid::render_calendar_workspace(self, ui),
             MainTab::Todos => todo_panel::render_todo_workspace(self, ui),
             MainTab::SyncAndBackup => settings::render_sync_and_settings(self, ui),
         });
 
         // 渲染模态编辑弹窗与导入进度条
-        editors::render_modals(self, ctx);
+        editors::render_modals(self, &ctx);
 
         // 【关键修复】：在所有 UI 组件（含搜索框）完成焦点判定后再处理全局快捷键
-        self.handle_shortcuts(ctx);
+        self.handle_shortcuts(&ctx);
     }
 }
